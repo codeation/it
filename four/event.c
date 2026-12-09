@@ -1,5 +1,7 @@
+#include "glib-object.h"
 #include "terminal.h"
 #include <gtk/gtk.h>
+#include <stdint.h>
 
 // General events
 
@@ -9,12 +11,12 @@ typedef struct {
 
 _Static_assert(sizeof(GeneralEvent) == 4, "wrong GeneralEvent align");
 
-#define GENERAL_EVENT_DESTROY 1
+static const uint32_t destroy = 1, motion_enter = 2, motion_leave = 3, keyboard_enter = 4, keyboard_leave = 5;
 
-static gboolean on_delete(GtkWidget *widget, gpointer data) {
+static gboolean write_general(GtkWidget *widget, gpointer data) {
     char command_type = 'g';
     GeneralEvent e = {
-        .id = GENERAL_EVENT_DESTROY,
+        .id = *(uint32_t *)data,
     };
     pipe_event_write(&command_type, sizeof command_type);
     pipe_event_write(&e, sizeof e);
@@ -287,11 +289,14 @@ void set_clipboard(int clipboardtypeid, void *data) {
 
 // Signal connect
 
-void top_signal_connect() { g_signal_connect(top, "close-request", G_CALLBACK(on_delete), NULL); }
+void top_signal_connect() { g_signal_connect(top, "close-request", G_CALLBACK(write_general), (gpointer)&destroy); }
 
-void top_signal_disconnect() { g_signal_handlers_disconnect_by_func(top, G_CALLBACK(on_delete), NULL); }
+void top_signal_disconnect() {
+    g_signal_handlers_disconnect_by_func(top, G_CALLBACK(write_general), (gpointer)&destroy);
+}
 
 static GtkEventController *keyEventController;
+static GtkEventController *focusEventController;
 static GtkGesture *gestureController;
 static GtkEventController *motionEventController;
 static GtkEventController *scrollEventController;
@@ -306,6 +311,11 @@ void layout_signal_connect(GtkWidget *scrolled, GtkAdjustment *adjustment) {
     g_signal_connect(keyEventController, "key-pressed", G_CALLBACK(key_pressed), NULL);
     gtk_widget_add_controller(scrolled, keyEventController);
 
+    focusEventController = gtk_event_controller_focus_new();
+    g_signal_connect(focusEventController, "enter", G_CALLBACK(write_general), (gpointer)&keyboard_enter);
+    g_signal_connect(focusEventController, "leave", G_CALLBACK(write_general), (gpointer)&keyboard_leave);
+    gtk_widget_add_controller(scrolled, focusEventController);
+
     gestureController = gtk_gesture_click_new();
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(gestureController), 0);
     gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(gestureController), FALSE);
@@ -316,6 +326,8 @@ void layout_signal_connect(GtkWidget *scrolled, GtkAdjustment *adjustment) {
 
     motionEventController = gtk_event_controller_motion_new();
     g_signal_connect(motionEventController, "motion", G_CALLBACK(motion_notify), NULL);
+    g_signal_connect(motionEventController, "enter", G_CALLBACK(write_general), (gpointer)&motion_enter);
+    g_signal_connect(motionEventController, "leave", G_CALLBACK(write_general), (gpointer)&motion_leave);
     gtk_widget_add_controller(scrolled, motionEventController);
 
     scrollEventController = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
@@ -329,10 +341,15 @@ void layout_signal_disconnect(GtkWidget *scrolled, GtkAdjustment *adjustment) {
 
     g_signal_handlers_disconnect_by_func(keyEventController, G_CALLBACK(key_pressed), NULL);
 
+    g_signal_handlers_disconnect_by_func(focusEventController, G_CALLBACK(write_general), (gpointer)&keyboard_enter);
+    g_signal_handlers_disconnect_by_func(focusEventController, G_CALLBACK(write_general), (gpointer)&keyboard_leave);
+
     g_signal_handlers_disconnect_by_func(gestureController, G_CALLBACK(button_pressed), NULL);
     g_signal_handlers_disconnect_by_func(gestureController, G_CALLBACK(button_released), NULL);
 
     g_signal_handlers_disconnect_by_func(motionEventController, G_CALLBACK(motion_notify), NULL);
+    g_signal_handlers_disconnect_by_func(motionEventController, G_CALLBACK(write_general), (gpointer)&motion_enter);
+    g_signal_handlers_disconnect_by_func(motionEventController, G_CALLBACK(write_general), (gpointer)&motion_leave);
 
     g_signal_handlers_disconnect_by_func(scrollEventController, G_CALLBACK(scroll_notify), NULL);
 }
